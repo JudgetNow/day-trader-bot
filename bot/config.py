@@ -82,6 +82,10 @@ class Config:
     # in one morning is one semiconductor bet placed three times.
     orb_allow_funds: bool = field(default_factory=lambda: _env("ORB_ALLOW_FUNDS", False, bool))
     orb_poll_seconds: int = field(default_factory=lambda: _env("ORB_POLL_SECONDS", 15, int))
+    # How many times to try building the stocks-in-play list (data can lag after the open), and how long to wait
+    # between tries. 30 tries a minute apart keeps retrying for half an hour instead of giving up after ~75 seconds.
+    orb_list_tries: int = field(default_factory=lambda: _env("ORB_LIST_TRIES", 30, int))
+    orb_list_retry_seconds: int = field(default_factory=lambda: _env("ORB_LIST_RETRY_SECONDS", 60, int))
 
     # Risk
     risk_per_trade_pct: float = field(default_factory=lambda: _env("RISK_PER_TRADE_PCT", 0.5, float))

@@ -49,6 +49,7 @@ class Bot:
         self.orb_day = None                      # date the list below belongs to
         self.orb_list: list[tuple[str, dict]] = []
         self.orb_tries = 0
+        self.orb_last_try = 0.0
         self.orb_done: set[str] = set()          # symbols already traded today (one ORB trade per stock per day)
         os.makedirs(os.path.dirname(cfg.journal_path) or ".", exist_ok=True)
         # Crypto stops/targets live here so a restart doesn't leave a position unmanaged.
@@ -227,11 +228,14 @@ class Bot:
         today = datetime.now(NY).date()
         if self.orb_day != today:
             self.orb_day, self.orb_list, self.orb_tries, self.orb_done = today, [], 0, set()
+            self.orb_last_try = 0.0
         range_closed, entries_ok = self._orb_window()
         if not range_closed or not entries_ok:
             return
-        if not self.orb_list and self.orb_tries < 5:          # build the list (retry a few times if the data lags)
+        if (not self.orb_list and self.orb_tries < self.cfg.orb_list_tries          # build the list; retry while the
+                and time.time() - self.orb_last_try >= self.cfg.orb_list_retry_seconds):  # data lags, spaced out
             self.orb_tries += 1
+            self.orb_last_try = time.time()
             self.orb_list = self.in_play.pick(today)
             if self.orb_list:
                 self.notify.send("near_miss", f"Stocks in play ({len(self.orb_list)})",
