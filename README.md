@@ -127,6 +127,10 @@ The rules, fixed before any result was seen:
 Data: Alpaca whole-market (SIP) history, cached in `journal/edge_cache` (about 1-2 GB). Delisted stocks
 are missing, so long-only stock ideas are scored against the average stock.
 
+Round 1 (63 ideas): nothing qualified. `botedge2` runs round 2 under the same rules: 20 event and
+relationship ideas (news vs no-news gaps, earnings day and day after, analyst upgrades, yesterday's
+losers/winners, 1-year highs, the overnight hold, sector-vs-SPY snap-back, short volatility via SVXY).
+
 ## Small-cap catalyst mode (experimental, paper only)
 
 A second, separate engine (`bot/smallcap/`) that reacts to news within about a second:

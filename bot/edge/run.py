@@ -17,7 +17,7 @@ from .rules_crypto import CRULES, build_hour_grid
 from .rules_etf import RULES, Ctx
 from .rules_xs import XRULES, XData
 
-ETF_COST = {"SPY": 0.5e-4, "QQQ": 0.5e-4, "IWM": 0.75e-4, "DIA": 0.75e-4}
+ETF_COST = {"SPY": 0.5e-4, "QQQ": 0.5e-4, "IWM": 0.75e-4, "DIA": 0.75e-4, "SVXY": 3e-4}
 ETF_COST_OTHER = 1.5e-4
 XS_COST = 2.0e-4
 CRYPTO_COST = 20e-4

@@ -10,6 +10,10 @@ from datetime import date, datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
 
+
+def int_to_date(x: int) -> date:
+    return date(int(x) // 10000, int(x) // 100 % 100, int(x) % 100)
+
 CORE = ["SPY", "QQQ", "IWM", "DIA"]
 SECTORS = ["XLK", "XLF", "XLE", "XLV", "XLY", "XLP", "XLI", "XLU", "XLB"]
 CRYPTO = ["BTC/USD", "ETH/USD"]
@@ -212,6 +216,73 @@ class Fetcher:
             save_bars(path, out)
             return load_bars(path)
         return out
+
+    # ------------------------------------------------------------------ news (round 2)
+    def news_overnight(self, wanted: dict, cal) -> dict:
+        """Company news between the previous session's close (16:00 ET) and 9:30 ET, for the (day -> symbols)
+        in `wanted`. Returns ({(day, symbol): [headlines]}, {(day, symbol) actually checked}); only articles
+        tagged with <= 3 symbols count
+        (roundups that tag dozens of stocks are not company news). Cached by month."""
+        import json
+        from zoneinfo import ZoneInfo
+
+        from alpaca.data.historical.news import NewsClient
+        from alpaca.data.requests import NewsRequest
+        ny = ZoneInfo("America/New_York")
+        client = NewsClient(self.key, self.secret)
+        cal = [int(x) for x in cal]
+        prev = {cal[k]: cal[k - 1] for k in range(1, len(cal))}
+        out, checked, months = {}, set(), {}
+        for day in sorted(wanted):
+            months.setdefault(day // 100, []).append(day)
+        this_month = self.end.year * 100 + self.end.month
+        for n_m, (ym, days) in enumerate(sorted(months.items()), 1):
+            path = os.path.join(self.cache, "news", f"{ym}.json")
+            cache = {"q": {}, "h": {}}
+            if os.path.exists(path):
+                with open(path) as f:
+                    cache = json.load(f)
+            changed = False
+            for day in days:
+                syms = sorted(set(wanted[day]))
+                done = set(cache["q"].get(str(day), []))
+                todo = [s for s in syms if s not in done]
+                if todo and day in prev:
+                    pd_ = int_to_date(prev[day])
+                    t0 = datetime(pd_.year, pd_.month, pd_.day, 16, 0, tzinfo=ny)
+                    d_ = int_to_date(day)
+                    t1 = datetime(d_.year, d_.month, d_.day, 9, 30, tzinfo=ny)
+                    old_gap = self.gap
+                    self.gap = 0.5
+                    res = self._get(f"news {day}", lambda: client.get_news(NewsRequest(
+                        symbols=",".join(todo), start=t0, end=t1, limit=None, include_content=False)))
+                    self.gap = old_gap
+                    if res is None:
+                        continue
+                    items = res.data.get("news", []) if hasattr(res, "data") else []
+                    hd = cache["h"].setdefault(str(day), {})
+                    for it in items:
+                        tagged = [x.upper() for x in (it.symbols or [])]
+                        if len(tagged) > 3:
+                            continue
+                        for s_ in tagged:
+                            if s_ in todo:
+                                hd.setdefault(s_, []).append((it.headline or "")[:160])
+                    cache["q"][str(day)] = sorted(done | set(todo))
+                    changed = True
+                asked = set(cache["q"].get(str(day), []))
+                checked |= {(day, s_) for s_ in syms if s_ in asked}
+                for s_, heads in cache["h"].get(str(day), {}).items():
+                    if s_ in syms:
+                        out[(day, s_)] = heads
+            if changed:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path + ".tmp", "w") as f:
+                    json.dump(cache, f)
+                os.replace(path + ".tmp", path)
+            if n_m % 6 == 0 or n_m == len(months):
+                self.log(f"  news: {n_m}/{len(months)} months")
+        return out, checked
 
     # ------------------------------------------------------------------ crypto
     def crypto_bars(self, sym: str) -> pd.DataFrame:
