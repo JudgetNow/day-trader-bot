@@ -107,6 +107,26 @@ DRY_RUN=true python -m bot.main           # needs .env values exported
   `LIVE_TRADING_ACK="I accept I can lose real money"`.
 
 
+## Edge search (research, v9.17)
+
+`botedge` tests every day-trading idea we can get free data for, under one fixed set of rules, and
+`botedgeresult` shows the verdict. 63 ideas: market intraday momentum (Gao et al. 2018; Baltussen et al.
+2021; Zarattini, Aziz & Barbon 2024), opening-range breakouts (Zarattini & Aziz 2023), gaps, 21 chart
+markers at textbook settings, calendar effects (FOMC, holidays, turn of month, options expiry), volatility
+regimes, large-cap cross-section ideas (end-of-day reversal, overnight reversal, stocks in play) and
+crypto time-of-day ideas.
+
+The rules, fixed before any result was seen:
+- Each idea's settings come from its source. Nothing is tuned.
+- Scored on 2016-2021 after costs. Only ideas with t >= 2 move on.
+- Judged ONCE on 2022-today: Holm-corrected across everything that moved on, both halves positive,
+  still positive at double costs.
+- Fills lean against the strategy (stop orders slip 0.5 bp, profit targets must trade through by 1 bp).
+- Checked on synthetic data: a planted edge is found; across 10 pure-noise worlds nothing was called an edge.
+
+Data: Alpaca whole-market (SIP) history, cached in `journal/edge_cache` (about 1-2 GB). Delisted stocks
+are missing, so long-only stock ideas are scored against the average stock.
+
 ## Small-cap catalyst mode (experimental, paper only)
 
 A second, separate engine (`bot/smallcap/`) that reacts to news within about a second:

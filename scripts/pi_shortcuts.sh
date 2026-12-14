@@ -30,7 +30,31 @@ botstudy() {
   docker compose exec -d -e DAYS="${DAYS:-120}" bot sh -c 'python -m bot.study > journal/study_progress.txt 2>&1' \
     && echo "Early-mover study started in the background (about 20-40 min). Check on it with: botstudyresult"
 }
+botnewstest() {
+  cd $BOTDIR && rm -f journal/news_backtest_report.txt
+  docker compose exec -d -e DAYS="${DAYS:-120}" bot sh -c 'python -m bot.newsbt > journal/news_backtest_progress.txt 2>&1' \
+    && echo "News-strategy backtest started in the background (about 20-60 min). Check on it with: botnewsresult"
+}
+botnewsresult() {
+  if [ -f $BOTDIR/journal/news_backtest_report.txt ]; then cat $BOTDIR/journal/news_backtest_report.txt
+  else echo "Still running. Latest progress:"; tail -4 $BOTDIR/journal/news_backtest_progress.txt 2>/dev/null; fi
+}
 botcombo() { cd $BOTDIR && docker compose exec -T bot python -m bot.combo; }
+botedge() {
+  cd $BOTDIR && rm -f journal/edge_report.txt
+  docker compose exec -d bot sh -c 'python -m bot.edge > journal/edge_progress.txt 2>&1' \
+    && echo "Edge search started in the background. First run about 1 hour (it downloads 10 years of data);" \
+    && echo "reruns about 10 min. Don't run botupdate until it's done. Check on it with: botedgeresult"
+}
+botedgeresult() {
+  R=$BOTDIR/journal/edge_report.txt; P=$BOTDIR/journal/edge_progress.txt
+  if grep -q "^FAILED" $P 2>/dev/null; then echo "The edge search crashed. Send Claude this:"; tail -25 $P
+  elif [ -f $R ] && ! grep -q "STILL RUNNING" $R; then cat $R
+  else
+    [ -f $R ] && cat $R && echo
+    echo "Still running. Latest progress:"; tail -3 $P 2>/dev/null
+  fi
+}
 botstudyresult() {
   if [ -f $BOTDIR/journal/study_report.txt ]; then cat $BOTDIR/journal/study_report.txt
   else echo "Still running. Latest progress:"; tail -4 $BOTDIR/journal/study_progress.txt 2>/dev/null; fi
@@ -66,6 +90,8 @@ bottemp     live temperature (Ctrl+C to stop)
 botrestart  restart main bot         screstart  restart small-cap bot
 botupdate   install an update (after pushing from your Mac)
 botreport   performance report (DAYS=30 botreport for a month) - paste it to Claude
+  botedge / botedgeresult   THE EDGE SEARCH: 63 strategies + chart markers, 2016-now, strict test (1h first run)
+  botnewstest / botnewsresult   replay the small-cap NEWS strategy over months of real headlines
   botcombo    test combinations of the study's markers (choose on first half, judge on second)
   botstudy / botstudyresult   test chart markers for catching small-cap movers early (runs in background)
   moomoolog / moomoocode 123456 / moomootest / moomooon / moomoooff   moomoo live prices

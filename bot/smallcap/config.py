@@ -52,6 +52,11 @@ class SCConfig:
     # Never put the stop inside the noise: at least this % and this many cents below the entry. A $1 stock moves
     # in 1-cent (1%) steps, so a 2-3 cent stop gets hit by the spread alone and the exit fills below it. The
     # position is sized from the wider stop, so the dollars at risk stay the same: just fewer shares.
+    # Keep the stop-loss as a real order at Alpaca during regular hours (Alpaca doesn't take stop orders
+    # pre-market): it triggers the instant the price touches it, and still protects you if the Pi or the
+    # internet goes down. The bot still handles targets, the trailing stop, the time limit and the close.
+    broker_stops: bool = field(default_factory=lambda: _e("SC_BROKER_STOPS", True, bool))
+    stop_check_sec: float = field(default_factory=lambda: _e("SC_STOP_CHECK_SEC", 5.0, float))
     min_stop_pct: float = field(default_factory=lambda: _e("SC_MIN_STOP_PCT", 4.0, float))
     min_stop_cents: float = field(default_factory=lambda: _e("SC_MIN_STOP_CENTS", 4.0, float))
     reward_risk: float = field(default_factory=lambda: _e("SC_REWARD_RISK", 2.0, float))

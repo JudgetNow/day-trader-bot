@@ -1456,3 +1456,155 @@ def test_report_splits_news_and_momentum_trades():
     assert "News trades: 1 trades, 0 wins (0%), total -$4.76" in text
     assert "Momentum trades (no news): 2 trades, 1 wins (50%), total -$1.01" in text
     assert "Unlabelled: 1 trades" in text            # OLD's buy row is a day off: not matched, not guessed
+
+
+# ---------------- v9.16: stop-losses held at Alpaca ----------------
+class StopBroker(HoldingBroker):
+    """Like Alpaca: a resting stop locks its shares (the bot can't sell them), it sells them when it fires,
+    and a cancel that arrives after it fired changes nothing."""
+    def __init__(self, q, fail_stop=False):
+        super().__init__(q)
+        self.stops, self.fail_stop, self.n, self.replaced = {}, fail_stop, 0, 0
+
+    def stop_sell(self, sym, qty, stop):
+        if self.fail_stop:
+            raise RuntimeError("stop price must be below the current price")
+        self.n += 1
+        oid = f"stop{self.n}"
+        self.stops[oid] = {"sym": sym, "qty": qty, "stop": stop}
+        self.orders[oid] = ("new", 0, 0)
+        return oid
+
+    def replace_stop(self, oid, stop):
+        st = self.stops.pop(oid)
+        self.orders[oid] = ("replaced", 0, 0)
+        self.replaced += 1
+        return self.stop_sell(st["sym"], st["qty"], stop)
+
+    def fire(self, oid, px):
+        st = self.stops.pop(oid)
+        self.orders[oid] = ("filled", st["qty"], px)
+        self.held[st["sym"]] -= st["qty"]
+
+    def cancel(self, oid):
+        if self.orders.get(oid, ("",))[0] == "filled":
+            return                                           # too late: it already sold
+        self.stops.pop(oid, None)
+        super().cancel(oid)
+
+    def limit(self, sym, qty, side, price, extended):
+        locked = sum(s["qty"] for s in self.stops.values() if s["sym"] == sym)
+        if side == "sell" and qty > self.held.get(sym, 0) - locked + 1e-9:
+            raise RuntimeError('{"code":40310000,"message":"insufficient qty available for order"}')
+        return super().limit(sym, qty, side, price, extended)
+
+
+def _stop_engine(tmp_path, b, **kw):
+    return Engine(cfg(tmp_path, stop_check_sec=0, **kw), b, FakeBrain(STRONG), Sink())
+
+
+def test_buy_puts_the_stop_at_alpaca(tmp_path):
+    b = StopBroker(mover())
+    e = _stop_engine(tmp_path, b)
+    assert run(e.handle(ev())) == "bought"
+    p = e.positions["ABCD"]
+    assert p.stop_oid and b.stops[p.stop_oid]["stop"] == p.stop and b.stops[p.stop_oid]["qty"] == p.qty
+
+
+def test_price_through_the_stop_leaves_it_to_alpaca_then_books_the_fill(tmp_path):
+    b = StopBroker(mover())
+    e = _stop_engine(tmp_path, b)
+    run(e.handle(ev()))
+    p = e.positions["ABCD"]
+    sells_before = sum(1 for o in b.placed if o[2] == "sell")
+    low = mover(price=p.stop - 0.10)
+    run(e.manage_exits({"ABCD": low}, "regular"))            # the bot does NOT send its own sell
+    assert sum(1 for o in b.placed if o[2] == "sell") == sells_before and "ABCD" in e.positions
+    b.fire(p.stop_oid, p.stop - 0.02)                        # Alpaca's stop fires
+    run(e.sync_stops("regular"))
+    assert "ABCD" not in e.positions
+    text = open(e.cfg.journal_path).read()
+    assert "stop-loss (at Alpaca)" in text and f"{p.stop - 0.02:.2f}" in text
+
+
+def test_target_lifts_the_stop_first_then_sells(tmp_path):
+    b = StopBroker(mover())
+    e = _stop_engine(tmp_path, b)
+    run(e.handle(ev()))
+    p = e.positions["ABCD"]
+    oid = p.stop_oid
+    run(e.manage_exits({"ABCD": mover(price=p.target + 0.05)}, "regular"))
+    assert "ABCD" not in e.positions and b.held["ABCD"] == 0  # sold, no "insufficient qty" error
+    assert not b.stops                                        # no stop left open at Alpaca
+    assert all(b.orders[k][0] in ("canceled", "replaced") for k in b.orders if k.startswith("stop"))
+    assert "target" in open(e.cfg.journal_path).read()
+
+
+def test_stop_that_fires_while_being_cancelled_is_counted_once(tmp_path):
+    b = StopBroker(mover())
+    e = _stop_engine(tmp_path, b)
+    run(e.handle(ev()))
+    p = e.positions["ABCD"]
+    b.fire(p.stop_oid, 3.70)                                  # fires a split second before the bot's cancel
+    sells_before = sum(1 for o in b.placed if o[2] == "sell")
+    run(e._exit(p, mover(price=3.70), "time limit 30m", "regular"))
+    assert "ABCD" not in e.positions
+    assert sum(1 for o in b.placed if o[2] == "sell") == sells_before      # didn't try to sell again
+    text = open(e.cfg.journal_path).read()
+    assert text.count("stop-loss (at Alpaca)") == 1 and "time limit" not in text
+
+
+def test_trailing_stop_moves_the_order_at_alpaca(tmp_path):
+    b = StopBroker(mover())
+    e = _stop_engine(tmp_path, b)
+    run(e.handle(ev()))
+    p = e.positions["ABCD"]
+    first = p.stop_oid
+    run(e.manage_exits({"ABCD": mover(price=p.entry * 1.08)}, "regular"))   # up 8%: trail arms
+    assert p.stop > p.entry * 1.03 and p.stop_oid != first and b.replaced == 1
+    assert b.stops[p.stop_oid]["stop"] == p.stop
+
+
+def test_premarket_buy_gets_its_alpaca_stop_at_the_open(tmp_path, monkeypatch):
+    monkeypatch.setattr(eng, "session", lambda *a, **k: "premarket")
+    b = StopBroker(mover())
+    e = _stop_engine(tmp_path, b)
+    run(e.handle(ev()))
+    p = e.positions["ABCD"]
+    assert p.stop_oid is None                                 # Alpaca won't hold stops pre-market
+    run(e.sync_stops("premarket"))
+    assert p.stop_oid is None
+    run(e.sync_stops("regular"))
+    assert p.stop_oid and b.stops[p.stop_oid]["stop"] == p.stop
+
+
+def test_if_alpaca_refuses_the_stop_the_bot_still_guards_it(tmp_path):
+    b = StopBroker(mover(), fail_stop=True)
+    e = _stop_engine(tmp_path, b)
+    run(e.handle(ev()))
+    p = e.positions["ABCD"]
+    assert p.stop_oid is None
+    run(e.manage_exits({"ABCD": mover(price=p.stop - 0.10)}, "regular"))
+    assert "ABCD" not in e.positions and "stop-loss" in open(e.cfg.journal_path).read()
+
+
+def test_stop_that_expired_unfilled_is_replaced(tmp_path):
+    b = StopBroker(mover())
+    e = _stop_engine(tmp_path, b)
+    run(e.handle(ev()))
+    p = e.positions["ABCD"]
+    old = p.stop_oid
+    b.stops.pop(old)
+    b.orders[old] = ("expired", 0, 0)
+    run(e.sync_stops("regular"))                              # notices it's gone
+    run(e.sync_stops("regular"))                              # puts a new one in
+    assert p.stop_oid and p.stop_oid != old and "ABCD" in e.positions
+
+
+def test_positions_saved_before_this_version_still_load(tmp_path):
+    import json
+    path = tmp_path / "smallcap_positions.json"
+    path.write_text(json.dumps({"ABCD": {"symbol": "ABCD", "qty": 10, "entry": 4.0, "stop": 3.8, "target": 4.4,
+                                         "high": 4.0, "opened": 1.0, "text": ""}}))
+    e = Engine(cfg(tmp_path), FakeBroker(mover()), FakeBrain(STRONG), Sink())
+    assert e.positions["ABCD"].stop_oid is None

@@ -35,6 +35,8 @@ class Position:
     high: float
     opened: float          # epoch seconds
     text: str = ""
+    stop_oid: str | None = None     # the resting stop-loss order at Alpaca, if there is one
+    stop_at_broker: float = 0.0     # the price that order is set at
 
 
 @dataclass
@@ -109,6 +111,8 @@ class Engine:
         self.summary_day = None
         self.exit_failed: set[str] = set()
         self._last_reconcile = 0.0
+        self._stop_checked: dict[str, float] = {}     # symbol -> when we last asked Alpaca about its stop
+        self._stop_retry_at: dict[str, float] = {}    # symbol -> don't try placing a stop again before this
         os.makedirs(os.path.dirname(cfg.journal_path) or ".", exist_ok=True)
         self.state_path = os.path.join(os.path.dirname(cfg.journal_path) or ".", "smallcap_positions.json")
         self._load()
@@ -470,6 +474,8 @@ class Engine:
         self.traded_today.add(sym)
         self.trades_today += 1
         self._save()
+        if sess == "regular":
+            await self._place_stop(pos)
         self.journal(**{**base, "qty": filled, "target": pos.target}, entry=avg, action="bought", reason=reason)
         self.notify.send("trade", f"BUY {sym} x{filled:g} @ ${avg:.2f} ({q.gap_pct:+.0f}% today)",
                          f"Stop ${pos.stop:.2f} ({(pos.stop / avg - 1) * 100:.1f}%) | Target ${pos.target:.2f}\n"
@@ -489,6 +495,78 @@ class Engine:
         return filled, avg
 
     # ---------- the per-second loop ----------
+    def _broker_stops_on(self) -> bool:
+        return self.cfg.broker_stops and not self.cfg.dry_run and hasattr(self.broker, "stop_sell")
+
+    async def _place_stop(self, p):
+        """Put p's stop-loss at Alpaca. On any problem, the bot keeps watching the stop itself, as before."""
+        if not self._broker_stops_on() or p.stop_oid or time.time() < self._stop_retry_at.get(p.symbol, 0):
+            return
+        try:
+            p.stop_oid = await self._call(self.broker.stop_sell, p.symbol, p.qty, p.stop)
+            p.stop_at_broker = p.stop
+            self._save()
+            log.info("%s: stop-loss placed at Alpaca @ %.4f", p.symbol, p.stop)
+        except Exception as e:
+            self._stop_retry_at[p.symbol] = time.time() + 60
+            log.warning("%s: couldn't place the stop at Alpaca (%s); the bot is watching it instead", p.symbol,
+                        str(e)[:120])
+
+    async def _cancel_stop(self, p):
+        """Take p's resting stop off before the bot sells. Returns (shares, dollars) it sold first, if it did."""
+        if not p.stop_oid:
+            return 0.0, 0.0
+        oid, p.stop_oid = p.stop_oid, None
+        try:
+            await self._call(self.broker.cancel, oid)
+        except Exception:
+            pass
+        f = a = 0.0
+        for _ in range(10):                                   # wait for Alpaca to confirm (it can fill first)
+            status, f, a = await self._call(self.broker.order, oid)
+            if status in ("canceled", "filled", "expired", "rejected", "replaced"):
+                break
+            await asyncio.sleep(0.3)
+        self._save()
+        return f, f * a
+
+    async def sync_stops(self, sess):
+        """Regular hours: make sure every position has its stop at Alpaca, and notice when one has fired."""
+        if not self._broker_stops_on():
+            return
+        for sym, p in list(self.positions.items()):
+            if sym in self.busy:
+                continue
+            if not p.stop_oid:
+                if sess == "regular":
+                    await self._place_stop(p)
+                continue
+            if time.time() - self._stop_checked.get(sym, 0) < self.cfg.stop_check_sec:
+                continue
+            self._stop_checked[sym] = time.time()
+            try:
+                status, f, a = await self._call(self.broker.order, p.stop_oid)
+            except Exception as e:
+                log.debug("stop check %s: %s", sym, e)
+                continue
+            if status == "filled" or (status in ("canceled", "expired", "rejected") and f > 0):
+                p.stop_oid = None
+                self._book_sale(p, f, f * a, max(0.0, p.qty - f), "stop-loss (at Alpaca)")
+            elif status in ("canceled", "expired", "rejected"):
+                p.stop_oid = None                              # e.g. expired at the close: re-placed next session
+                self._save()
+
+    async def _trail_broker_stop(self, p):
+        """The trailing stop moved up: move the order at Alpaca too (only for a meaningful move)."""
+        if not p.stop_oid or p.stop <= p.stop_at_broker * 1.003:
+            return
+        try:
+            p.stop_oid = await self._call(self.broker.replace_stop, p.stop_oid, p.stop)
+            p.stop_at_broker = p.stop
+            self._save()
+        except Exception as e:
+            log.debug("couldn't move %s's stop at Alpaca: %s", p.symbol, e)
+
     async def reconcile(self, every=60.0):
         """Once a minute: any position we think we hold that Alpaca says is gone gets dropped (with a note).
         Skips anything bought in the last 2 minutes (the broker can lag a moment behind a fresh fill)."""
@@ -496,8 +574,8 @@ class Engine:
             return
         self._last_reconcile = time.time()
         for sym, p in list(self.positions.items()):
-            if sym in self.busy or time.time() - p.opened < 120:
-                continue
+            if sym in self.busy or time.time() - p.opened < 120 or p.stop_oid:
+                continue                    # a resting stop is checked through its own order (sync_stops)
             held = await self._held(sym)
             if held is not None and held <= 1e-9:
                 self._forget(p, "found during the regular check against Alpaca")
@@ -516,6 +594,7 @@ class Engine:
             return
         sess = await self._session()
         quotes = await self._call(self.broker.quotes, symbols, finnhub_for=set(self.positions))
+        await self.sync_stops(sess)
         await self.manage_exits(quotes, sess)
         await self.manage_watch(quotes, sess)
 
@@ -585,8 +664,11 @@ class Engine:
             p.high = max(p.high, price)
             if p.high >= p.entry * (1 + self.cfg.trail_arm_pct / 100):
                 p.stop = max(p.stop, round_price(p.high * (1 - self.cfg.trail_pct / 100)))
+                await self._trail_broker_stop(p)
             reason = None
             if price <= p.stop:
+                if p.stop_oid:
+                    continue                # Alpaca's stop order handles this (and has likely fired already)
                 reason = "trailing stop" if p.stop > p.entry else "stop-loss"
             elif price >= p.target:
                 reason = "target"
@@ -623,11 +705,21 @@ class Engine:
     async def _exit(self, p, q, reason, sess):
         extended = sess not in ("regular", "closing")
         ref = q.bid if q.bid > 0 else q.price
+        pre_sold, pre_value = await self._cancel_stop(p)          # the stop holds the shares: lift it first
+        if pre_sold > 0:
+            reason = "stop-loss (at Alpaca)"
+            if pre_sold >= p.qty - 1e-9:
+                self._book_sale(p, pre_sold, pre_value, 0.0, reason)
+                return
         held = await self._held(p.symbol)
         if held is not None and held <= 1e-9:
-            self._forget(p, "an earlier sell filled after the bot stopped watching it")
+            if pre_sold > 0:
+                self._book_sale(p, pre_sold, pre_value, 0.0, reason)
+            else:
+                self._forget(p, "an earlier sell filled after the bot stopped watching it")
             return
-        remaining, sold, value = (min(p.qty, held) if held else p.qty), 0.0, 0.0
+        left = p.qty - pre_sold
+        remaining, sold, value = (min(left, held) if held else left), pre_sold, pre_value
         try:
             for attempt in range(3):                       # marketable limit, a bit lower each try
                 if remaining <= 0:
@@ -658,6 +750,12 @@ class Engine:
                 self.exit_failed.add(p.symbol)
                 self.notify.send("alert", f"EXIT FAILED {p.symbol}", f"Couldn't sell ({reason}). Retrying.", 5,
                                  "rotating_light")
+            return
+        self._book_sale(p, sold, value, remaining, reason)
+
+    def _book_sale(self, p, sold, value, remaining, reason):
+        """Record a sale (journal, alert, day stats) and update or close the position."""
+        if sold <= 0:
             return
         self.exit_failed.discard(p.symbol)
         avg = value / sold

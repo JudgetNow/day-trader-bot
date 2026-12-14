@@ -361,6 +361,20 @@ class AlpacaBroker:
             log.debug("position %s: %s", symbol, e)
             return None
 
+    # no retry: re-sending an order after a dropped connection could place it twice
+    def stop_sell(self, symbol, qty, stop_price) -> str:
+        """A resting stop-loss at Alpaca (regular hours, today only). Becomes a market sell when touched."""
+        from alpaca.trading.enums import OrderSide, TimeInForce
+        from alpaca.trading.requests import StopOrderRequest
+        return str(self.trading.submit_order(StopOrderRequest(
+            symbol=symbol, qty=qty, side=OrderSide.SELL, time_in_force=TimeInForce.DAY,
+            stop_price=round_price(stop_price))).id)
+
+    def replace_stop(self, order_id, stop_price) -> str:
+        """Move a resting stop up (trailing stop). Alpaca gives the replacement a new order id."""
+        from alpaca.trading.requests import ReplaceOrderRequest
+        return str(self.trading.replace_order_by_id(order_id, ReplaceOrderRequest(stop_price=round_price(stop_price))).id)
+
     @retry_once
     def order(self, order_id):
         o = self.trading.get_order_by_id(order_id)
