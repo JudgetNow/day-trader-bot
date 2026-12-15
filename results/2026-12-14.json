@@ -1,0 +1,38 @@
+{
+  "dato": "2026-12-14",
+  "bot": "bot 2 (regler + AI-veto)",
+  "startkapital_usd": 100000.0,
+  "sluttkapital_usd": 99991.73,
+  "endring_usd": -8.27,
+  "endring_pst": -0.008,
+  "antall_symboler_handlet": 2,
+  "vinnere": 1,
+  "tapere": 1,
+  "handler": [
+    {
+      "symbol": "SHOP",
+      "kjøpt": 30.0,
+      "snitt_kjøp": 163.75,
+      "solgt": 30.0,
+      "snitt_salg": 164.47,
+      "lukket_i_dag": true,
+      "resultat_usd": 21.6
+    },
+    {
+      "symbol": "TSLA",
+      "kjøpt": 13.0,
+      "snitt_kjøp": 365.84,
+      "solgt": 13.0,
+      "snitt_salg": 363.54,
+      "lukket_i_dag": true,
+      "resultat_usd": -29.87
+    }
+  ],
+  "spy": {
+    "åpning": 707.63,
+    "stengning": 697.4,
+    "endring_pst_åpning_til_stengning": -1.45
+  },
+  "bot_minus_spy_prosentpoeng": 1.44,
+  "merknad": "Start = forrige dags sluttkapital. SPY er åpning til stengning (IEX-data)."
+}
