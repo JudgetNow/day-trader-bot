@@ -1,5 +1,6 @@
 # Resultater: bot 2 (regler + AI-veto)
 
-| Dato | Start USD | Slutt USD | Endring USD | Endring % | SPY % | Bot minus SPY | Vinnere/tapere |
-|---|---|---|---|---|---|---|---|
-| 2026-12-14 | 100000.0 | 99991.73 | -8.27 | -0.008 | -1.45 | 1.44 | 1/1 |
+| Dato | Start USD | Slutt USD | Endring USD | Endring % (hele konto) | Brukt kapital USD | % av brukt kapital | SPY % | Brukt kapital minus SPY | Vinnere/tapere |
+|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-14 | 100000.0 | 99991.73 | -8.27 | -0.008 | None | None | -1.45 | None | 1/1 |
+| 2026-12-16 | 99991.52 | 99991.52 | 0.0 | 0.0 | 0 | None | None | None | 0/0 |
